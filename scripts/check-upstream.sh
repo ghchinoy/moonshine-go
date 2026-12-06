@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Checks for upstream drift between moonshine-go's pinned MOONSHINE_RELEASE_TAG
-# and upstream moonshine-ai/moonshine releases, tags, branches, and C API headers.
+# and upstream moonshine-ai/moonshine releases, tags, active dev-v* branches,
+# C API headers, CDN assets, and open PRs/issues.
 #
 # Usage:
 #   scripts/check-upstream.sh [target_ref]
 #
-# If target_ref is omitted, checks against the newest upstream release tag and
-# active development branch (e.g. dev-v*).
+# If target_ref is omitted, checks the latest upstream release tag AND (if
+# ahead) the active dev-v* branch so unreleased work is never hidden when
+# MOONSHINE_RELEASE_TAG already matches the latest tag.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -38,6 +40,67 @@ else
   USE_GH=1
 fi
 
+compare_ref() {
+  local base_ref="$1"
+  local head_ref="$2"
+  local label="$3"
+
+  echo "==> Comparing ${base_ref}...${head_ref} (${label})..."
+  if [[ "${USE_GH}" -ne 1 ]]; then
+    echo "  (install 'gh' to inspect commits and C API header diffs)"
+    echo ""
+    return
+  fi
+
+  local compare_data
+  compare_data="$(gh api "repos/${UPSTREAM_REPO}/compare/${base_ref}...${head_ref}" 2>/dev/null || true)"
+  if [[ -z "${compare_data}" ]] || ! echo "${compare_data}" | jq -e '.ahead_by != null' >/dev/null 2>&1; then
+    echo "  (Could not fetch commit comparison via GitHub API)"
+    echo ""
+    return
+  fi
+
+  local ahead_by behind_by
+  ahead_by="$(echo "${compare_data}" | jq -r .ahead_by)"
+  behind_by="$(echo "${compare_data}" | jq -r .behind_by)"
+  echo "  Ahead by: ${ahead_by} commits, Behind by: ${behind_by} commits"
+
+  if [[ "${ahead_by}" -eq 0 ]]; then
+    echo "  ✓ No new commits."
+    echo ""
+    return
+  fi
+
+  echo ""
+  echo "  Recent upstream commits:"
+  echo "${compare_data}" | jq -r '.commits[-10:][] | "    • " + (.sha[0:8]) + " (" + (.commit.author.date[0:10]) + ") " + ((.commit.message | split("\n"))[0])'
+  echo ""
+
+  local c_api_touched
+  c_api_touched="$(echo "${compare_data}" | jq -r '.files[] | select(.filename == "core/moonshine-c-api.h") | .filename')"
+  if [[ -n "${c_api_touched}" ]]; then
+    echo "  ⚠️  ALERT: core/moonshine-c-api.h HAS CHANGED between ${base_ref} and ${head_ref}!"
+    echo "      Inspect header diff and verify pkg/moonshine bindings & MOONSHINE_HEADER_VERSION."
+  else
+    echo "  ✓ core/moonshine-c-api.h has NOT changed (C ABI and HEADER_VERSION remain compatible)."
+  fi
+
+  local catalog_touched
+  catalog_touched="$(echo "${compare_data}" | jq -r '.files[] | select(.filename == "core/moonshine-model-catalog.cpp") | .filename')"
+  if [[ -n "${catalog_touched}" ]]; then
+    echo "  ℹ️  NOTE: core/moonshine-model-catalog.cpp changed (check for new model pins, languages, or TTS voices)."
+  fi
+
+  local core_files
+  core_files="$(echo "${compare_data}" | jq -r '.files[] | select(.filename | startswith("core/")) | .filename')"
+  if [[ -n "${core_files}" ]]; then
+    echo ""
+    echo "  Upstream core/ files modified:"
+    echo "${core_files}" | sed 's/^/    • /'
+  fi
+  echo ""
+}
+
 # 1. Discover latest tags and branches
 echo "==> Querying upstream refs..."
 REMOTE_TAGS="$(git ls-remote --tags "https://github.com/${UPSTREAM_REPO}.git" | grep -v '\^{}' | awk '{print $2}' | sed 's@refs/tags/@@' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+' || true)"
@@ -56,7 +119,7 @@ fi
 echo "  Pinned tag:         ${PINNED_TAG}"
 echo "  Latest remote tag:  ${LATEST_TAG:-none}"
 echo "  Active dev branch:  ${DEV_BRANCH}"
-echo "  Comparing against:  ${COMPARE_REF}"
+echo "  Primary target:     ${COMPARE_REF}"
 echo ""
 
 # 2. Check if pinned tag matches latest
@@ -78,7 +141,7 @@ if [[ "${USE_GH}" -eq 1 ]]; then
     ASSET_COUNT="$(echo "${REL_JSON}" | jq -r '.assets | length')"
     echo "✓ GitHub Release exists for ${COMPARE_REF} (published: ${PUB_AT}, assets: ${ASSET_COUNT}, draft: ${DRAFT}, prerelease: ${PRERELEASE})"
     echo "  Platforms checked:"
-    for p in linux-x86_64 macos-arm64; do
+    for p in linux-x86_64 linux-arm64 macos-arm64; do
       if echo "${REL_JSON}" | jq -e --arg name "moonshine-voice-${p}.tar.gz" '.assets[] | select(.name == $name)' >/dev/null 2>&1; then
         echo "    ✓ ${p}: asset present"
       else
@@ -95,41 +158,28 @@ fi
 echo ""
 
 # 4. Compare commits & inspect C API header diff
-echo "==> Comparing ${PINNED_TAG}...${COMPARE_REF}..."
-if [[ "${USE_GH}" -eq 1 ]]; then
-  COMPARE_DATA="$(gh api "repos/${UPSTREAM_REPO}/compare/${PINNED_TAG}...${COMPARE_REF}" 2>/dev/null || true)"
-  if [[ -n "${COMPARE_DATA}" ]]; then
-    AHEAD_BY="$(echo "${COMPARE_DATA}" | jq -r .ahead_by)"
-    BEHIND_BY="$(echo "${COMPARE_DATA}" | jq -r .behind_by)"
-    echo "  Ahead by: ${AHEAD_BY} commits, Behind by: ${BEHIND_BY} commits"
-    echo ""
-    echo "  Recent upstream commits:"
-    echo "${COMPARE_DATA}" | jq -r '.commits[0:10][] | "    • " + (.sha[0:8]) + " " + ((.commit.message | split("\n"))[0])'
-    echo ""
-    
-    # Check if core/moonshine-c-api.h was touched
-    C_API_TOUCHED="$(echo "${COMPARE_DATA}" | jq -r '.files[] | select(.filename == "core/moonshine-c-api.h") | .filename')"
-    if [[ -n "${C_API_TOUCHED}" ]]; then
-      echo "  ⚠️  ALERT: core/moonshine-c-api.h HAS CHANGED between ${PINNED_TAG} and ${COMPARE_REF}!"
-      echo "      Header diff requires reviewing pkg/moonshine C ABI bindings & MOONSHINE_HEADER_VERSION."
-    else
-      echo "  ✓ core/moonshine-c-api.h has NOT changed (C ABI and HEADER_VERSION 30000 remain compatible)."
-    fi
-
-    # Check for core/ files changed
-    CORE_FILES="$(echo "${COMPARE_DATA}" | jq -r '.files[] | select(.filename | startswith("core/")) | .filename')"
-    if [[ -n "${CORE_FILES}" ]]; then
-      echo ""
-      echo "  Upstream core/ files modified:"
-      echo "${CORE_FILES}" | sed 's/^/    • /'
-    fi
-  else
-    echo "  (Could not fetch commit comparison via GitHub API)"
-  fi
+if [[ "${PINNED_TAG}" != "${COMPARE_REF}" ]]; then
+  compare_ref "${PINNED_TAG}" "${COMPARE_REF}" "primary target"
 fi
-echo ""
 
-# 5. Check local clone if present
+# When no explicit TARGET_REF was given, also preview the active dev-v* branch
+if [[ -z "${TARGET_REF}" && "${DEV_BRANCH}" != "${COMPARE_REF}" ]]; then
+  compare_ref "${PINNED_TAG}" "${DEV_BRANCH}" "upcoming dev branch"
+fi
+
+# 5. Surface open PRs targeting DEV_BRANCH and recent issues
+if [[ "${USE_GH}" -eq 1 ]]; then
+  echo "==> Open upstream PRs targeting ${DEV_BRANCH}:"
+  OPEN_PRS="$(gh api "repos/${UPSTREAM_REPO}/pulls?state=open&base=${DEV_BRANCH}&per_page=10" --jq '.[] | "    • #" + (.number|tostring) + " " + .title + " (updated " + .updated_at[0:10] + ")"' 2>/dev/null || true)"
+  if [[ -n "${OPEN_PRS}" ]]; then
+    echo "${OPEN_PRS}"
+  else
+    echo "    (none)"
+  fi
+  echo ""
+fi
+
+# 6. Check local clone if present
 LOCAL_SRC="${MOONSHINE_SRC:-${HOME}/projects/github/moonshine}"
 if [[ -d "${LOCAL_SRC}/.git" ]]; then
   echo "==> Local Moonshine clone detected at ${LOCAL_SRC}:"

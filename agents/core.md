@@ -19,10 +19,10 @@ Operational context, architectural invariants, and engineering standards for cod
 
 ## Upstream Synchronization Routine
 
-When evaluating upstream releases in `~/projects/github/moonshine`:
+Follow the repo skill **[skills/moonshine-upstream-sync/SKILL.md](../skills/moonshine-upstream-sync/SKILL.md)** (and its file-by-file [impact checklist](../skills/moonshine-upstream-sync/references/impact-checklist.md)) when evaluating upstream releases or `dev-v*` branches in `~/projects/github/moonshine`:
 
 1. **Automated Drift & Asset Check (`make check-upstream`):**
-   Run `make check-upstream` (or `make check-upstream TARGET_REF=dev-v*`). It automatically queries `moonshine-ai/moonshine` remote tags and active dev branches, compares commit logs, checks `core/moonshine-c-api.h` for ABI changes or version bumps, inspects release asset availability, and checks your local checkout status.
+   Run `make check-upstream` (or `make check-upstream TARGET_REF=dev-v*`). It queries `moonshine-ai/moonshine` remote tags and active `dev-v*` branches, compares commit logs (automatically previewing `dev-v*` when the pinned tag already matches the latest release), checks `core/moonshine-c-api.h` and `core/moonshine-model-catalog.cpp` for drift, inspects release asset availability, lists open upstream PRs targeting `dev-v*`, and checks your local checkout status.
 2. **Check Remote Branches & Tags (Manual inspection if needed):**
    Run `git fetch upstream --tags` in `~/projects/github/moonshine`. Compare your local checkout against `upstream/main` and active `upstream/dev-v*` candidate branches. Ignore benign "would clobber" warnings on historical tags.
 3. **Inspect C API Header Diff:**

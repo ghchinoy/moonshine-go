@@ -31,6 +31,7 @@ Two dedicated agent personae coordinate development in this repository. Detailed
 
 > **Trigger Rule for Coding Agents:**
 > - **Before reading or modifying `pkg/moonshine/`, `cmd/moonshine/`, `internal/`, `bench/`, or release tooling:** Read **[agents/core.md](agents/core.md)** for C ABI rules, `resolveG2PRoot()` precedence, streaming TTS cancellation gotchas, upstream synchronization routines, and semver release guidelines.
+> - **Before checking upstream `moonshine-ai/moonshine` drift, releases, or impact:** Load **[skills/moonshine-upstream-sync/SKILL.md](skills/moonshine-upstream-sync/SKILL.md)** and run `make check-upstream`.
 > - **Before reading or modifying `samples/`, `site/`, or documentation:** Read **[agents/devrel.md](agents/devrel.md)** for Starlight/Astro sync rules, heading anchor invariants, MDX prose escaping, GCS immutable media storage, and sample rating tables.
 
 ## Critical Cross-Cutting Rules (All Agents)
